@@ -5,7 +5,6 @@
 	import { edgeAiState, GEMMA_MODEL_REPOSITORY } from '$lib';
 	import { appActions, appState, formatBytes } from '$lib/features/demo/app-state';
 
-	const patient = appActions.patient;
 	const hasDownloadedModel = $derived(Boolean($appState.downloadedModel));
 	const showLoadAction = $derived(hasDownloadedModel || $appState.startupStage === 'downloaded');
 
@@ -25,12 +24,12 @@
 		<section class="startup-hero">
 			<div class="avatar-halo"></div>
 			<div class="avatar-shell">
-				<img src={patient.avatarUrl} alt={patient.name} />
+				<img src={$appState.patientProfile.avatarUrl} alt={$appState.patientProfile.name} />
 			</div>
 			<div class="hero-copy">
 				<span class="eyebrow">Welcome back</span>
-				<h1>Hi, {patient.name}!</h1>
-				<p>{patient.greeting}</p>
+				<h1>Hi, {$appState.patientProfile.name}!</h1>
+				<p>{$appState.patientProfile.greeting}</p>
 			</div>
 		</section>
 
@@ -46,8 +45,8 @@
 			</div>
 
 			<p class="muted">
-				Download the LiteRT model first, then load it locally before opening the pediatric landing
-				screen.
+				Download the LiteRT model first, then load Gemma + MiniLM locally before opening the
+				pediatric landing screen.
 			</p>
 
 			<div class="progress-track" aria-label="Model download progress">
@@ -73,7 +72,7 @@
 						onclick={() => void appActions.loadModel()}
 						disabled={$appState.startupStage === 'loading'}
 					>
-						{$appState.startupStage === 'loading' ? 'Loading model...' : 'Load model'}
+						{$appState.startupStage === 'loading' ? 'Loading models...' : 'Load model'}
 					</button>
 				{:else}
 					<button
@@ -95,6 +94,26 @@
 						<p class="contained-text">{$edgeAiState.summary}</p>
 					</div>
 				</div>
+				{#if $appState.miniLmDebug.enabled}
+					<div class="detail-card">
+						<span class="material-symbols-outlined icon-fill">bug_report</span>
+						<div>
+							<strong>MiniLM debug</strong>
+							<p class="contained-text">
+								Status: {$appState.miniLmDebug.status} • Running: {$appState.miniLmDebug.running
+									? 'yes'
+									: 'no'} • Ready: {$appState.miniLmDebug.ready ? 'yes' : 'no'}
+							</p>
+							<p class="contained-text">{$appState.miniLmDebug.lastEvent}</p>
+							{#if $appState.miniLmDebug.lastSuccessAt}
+								<p class="contained-text">Last success: {$appState.miniLmDebug.lastSuccessAt}</p>
+							{/if}
+							{#if $appState.miniLmDebug.lastError}
+								<p class="contained-text">Last error: {$appState.miniLmDebug.lastError}</p>
+							{/if}
+						</div>
+					</div>
+				{/if}
 			</div>
 		</section>
 
@@ -107,14 +126,14 @@
 <style>
 	.screen-shell {
 		min-height: 100vh;
-		padding: 1.5rem 1rem 2rem;
+		padding: 0 1rem 2rem;
 		display: flex;
 		justify-content: center;
 	}
 
 	.startup-screen {
 		width: min(100%, 34rem);
-		min-height: calc(100vh - 3rem);
+		min-height: 100vh;
 		border-radius: 2rem;
 		background: rgba(248, 250, 251, 0.72);
 		backdrop-filter: blur(18px);

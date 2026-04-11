@@ -2,6 +2,7 @@ import { registerPlugin } from '@capacitor/core';
 
 import type {
 	EdgeAiInitOptions,
+	EdgeAiEmbeddingResult,
 	EdgeAiOperationResult,
 	EdgeAiReportResult,
 	EdgeAiStatus
@@ -15,6 +16,7 @@ export interface EdgeAiBridgePlugin {
 		inputText: string;
 		patientContext?: string;
 	}): Promise<EdgeAiReportResult>;
+	embedText(options: { inputText: string }): Promise<EdgeAiEmbeddingResult>;
 }
 
 export const EdgeAiBridge = registerPlugin<EdgeAiBridgePlugin>('PediatricsAiEdgeAi', {

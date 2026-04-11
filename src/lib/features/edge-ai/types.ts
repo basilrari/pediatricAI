@@ -25,6 +25,14 @@ export interface EdgeAiReportResult {
 	message?: string;
 }
 
+export interface EdgeAiEmbeddingResult {
+	ok: boolean;
+	embedding: number[];
+	runtime: EdgeAiRuntime;
+	backend: EdgeAiBackend;
+	message?: string;
+}
+
 export interface EdgeAiStatus {
 	platform: EdgeAiPlatform;
 	runtime: EdgeAiRuntime;

@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { EdgeAiBridge } from './plugin';
 import type {
 	EdgeAiInitOptions,
+	EdgeAiEmbeddingResult,
 	EdgeAiOperationResult,
 	EdgeAiReportResult,
 	EdgeAiStatus
@@ -27,6 +28,12 @@ export async function generateEdgeAiReport(options: {
 	patientContext?: string;
 }): Promise<EdgeAiReportResult> {
 	return EdgeAiBridge.generateReport(options);
+}
+
+export async function embedEdgeAiText(options: {
+	inputText: string;
+}): Promise<EdgeAiEmbeddingResult> {
+	return EdgeAiBridge.embedText(options);
 }
 
 export function describeEdgeAiReadiness(status: EdgeAiStatus): string {

@@ -31,6 +31,6 @@ describe('describeEdgeAiReadiness', () => {
 				...baseStatus,
 				initialized: true
 			})
-		).toContain('Swap in LiteRT and Gemma next');
+		).toContain('Complete model warmup before generation');
 	});
 });

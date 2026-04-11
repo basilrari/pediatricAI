@@ -1,6 +1,7 @@
 export { edgeAiState } from './features/edge-ai/store';
 export {
 	describeEdgeAiReadiness,
+	embedEdgeAiText,
 	generateEdgeAiReport,
 	initializeEdgeAiRuntime,
 	loadEdgeAiStatus,
@@ -18,6 +19,7 @@ export {
 export { EdgeAiBridge } from './features/edge-ai/plugin';
 export type {
 	EdgeAiBackend,
+	EdgeAiEmbeddingResult,
 	EdgeAiInitOptions,
 	EdgeAiOperationResult,
 	EdgeAiPlatform,

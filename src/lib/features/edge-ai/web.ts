@@ -8,6 +8,7 @@ import {
 import type { EdgeAiBridgePlugin } from './plugin';
 import type {
 	EdgeAiInitOptions,
+	EdgeAiEmbeddingResult,
 	EdgeAiOperationResult,
 	EdgeAiReportResult,
 	EdgeAiStatus
@@ -20,6 +21,8 @@ let selectedModelId = GEMMA_DEFAULT_MODEL_ID;
 let selectedModelPath = '';
 
 export class EdgeAiBridgeWeb extends WebPlugin implements EdgeAiBridgePlugin {
+	private readonly embeddingSize = 256;
+
 	async getStatus(): Promise<EdgeAiStatus> {
 		return {
 			platform: 'web',
@@ -159,6 +162,44 @@ export class EdgeAiBridgeWeb extends WebPlugin implements EdgeAiBridgePlugin {
 			report: summary,
 			runtime: 'stub',
 			backend: selectedBackend
+		};
+	}
+
+	async embedText(options: { inputText: string }): Promise<EdgeAiEmbeddingResult> {
+		const normalized = options.inputText.trim();
+		if (!normalized) {
+			return {
+				ok: false,
+				embedding: [],
+				runtime: 'stub',
+				backend: selectedBackend,
+				message: 'inputText is required.'
+			};
+		}
+
+		const vector = new Array<number>(this.embeddingSize).fill(0);
+		const tokens = normalized.toLowerCase().split(/\s+/);
+
+		for (const token of tokens) {
+			let hash = 2166136261;
+			for (let index = 0; index < token.length; index += 1) {
+				hash ^= token.charCodeAt(index);
+				hash = Math.imul(hash, 16777619);
+			}
+			const slot = Math.abs(hash) % this.embeddingSize;
+			vector[slot] += 1;
+		}
+
+		const magnitude = Math.hypot(...vector);
+		const normalizedVector =
+			magnitude > 0 ? vector.map((value) => Number((value / magnitude).toFixed(6))) : vector;
+
+		return {
+			ok: true,
+			embedding: normalizedVector,
+			runtime: 'stub',
+			backend: selectedBackend,
+			message: 'Stub embedding generated on-device.'
 		};
 	}
 }

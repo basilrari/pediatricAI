@@ -1,8 +1,5 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { appActions } from '$lib/features/demo/app-state';
-
-	const patient = appActions.patient;
 
 	const navItems = [
 		{ href: '/home', icon: 'home', label: 'Home' },
@@ -15,24 +12,12 @@
 
 	function isActive(pathname: string, href: string) {
 		const normalized = pathname.endsWith('/') && pathname.length > 1 ? pathname.slice(0, -1) : pathname;
-		return normalized === href;
+		return normalized === href || normalized.startsWith(`${href}/`);
 	}
 </script>
 
 <div class="screen-shell">
 	<div class="app-frame">
-		<header class="topbar">
-			<div class="brand-row">
-				<div class="small-avatar">
-					<img src={patient.avatarUrl} alt={patient.name} />
-				</div>
-				<div>
-					<p class="brand-label">PediatricsAI</p>
-					<h2>{patient.name}'s Pre-Visit App</h2>
-				</div>
-			</div>
-		</header>
-
 		<main class="content">
 			{@render children()}
 		</main>
@@ -51,80 +36,29 @@
 <style>
 	.screen-shell {
 		min-height: 100vh;
-		padding: 1.5rem 1rem 0;
+		padding: 0 1rem 0;
 		display: flex;
 		justify-content: center;
 	}
 
 	.app-frame {
 		width: min(100%, 34rem);
-		min-height: calc(100vh - 1.5rem);
+		min-height: 100vh;
 		border-radius: 2rem 2rem 0 0;
 		background: rgba(248, 250, 251, 0.72);
 		backdrop-filter: blur(18px);
 		box-shadow: 0 24px 60px rgba(22, 107, 93, 0.08);
 		border: 1px solid rgba(255, 255, 255, 0.8);
-		overflow: hidden;
+		overflow-x: auto;
+		overflow-y: hidden;
 		display: flex;
 		flex-direction: column;
 	}
 
-	.topbar {
-		position: sticky;
-		top: 0;
-		z-index: 5;
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		padding: 1.1rem 1.25rem 0.85rem;
-		background: rgba(248, 250, 251, 0.92);
-		backdrop-filter: blur(10px);
-	}
-
-	.brand-row {
-		display: flex;
-		align-items: center;
-		gap: 0.85rem;
-	}
-
-	.small-avatar {
-		width: 2.8rem;
-		height: 2.8rem;
-		border-radius: 999px;
-		overflow: hidden;
-		background: var(--surface-high);
-		border: 2px solid var(--primary-container);
-	}
-
-	.small-avatar img {
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-	}
-
-	.brand-label {
-		display: inline-block;
-		font-family: 'Plus Jakarta Sans', sans-serif;
-		text-transform: uppercase;
-		letter-spacing: 0.18em;
-		font-size: 0.72rem;
-		font-weight: 800;
-		color: var(--text-muted);
-		margin: 0;
-	}
-
 	.content {
 		flex: 1;
+		margin-top: 0.9rem;
 		padding: 0.35rem 1.25rem 4.8rem;
-	}
-
-	h2 {
-		margin: 0;
-		font-family: 'Plus Jakarta Sans', sans-serif;
-		font-size: 1rem;
-		color: var(--text);
-		overflow-wrap: anywhere;
-		word-break: break-word;
 	}
 
 	.bottom-nav {

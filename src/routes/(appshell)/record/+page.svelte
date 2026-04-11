@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { appActions, appState } from '$lib/features/demo/app-state';
-	import { capturePresets } from '$lib/mock/previsit';
+	import { capturePresets } from '$lib/features/demo/domain';
 </script>
 
 <section class="section-stack">

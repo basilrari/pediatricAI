@@ -5,4 +5,5 @@ public interface LiteRtEngine {
     EdgeAiOperation initialize(LiteRtOptions options);
     EdgeAiOperation warmup();
     EdgeAiReport generateReport(String inputText, String patientContext);
+    EdgeAiEmbedding embedText(String inputText);
 }

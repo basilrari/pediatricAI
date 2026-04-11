@@ -9,6 +9,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import java.io.File
 import java.io.FileInputStream
+import kotlin.math.sqrt
 
 class StubLiteRtEngine(private val nativeLibraryDir: String, private val cacheDir: String) : LiteRtEngine {
 	private var initialized = false
@@ -180,6 +181,41 @@ class StubLiteRtEngine(private val nativeLibraryDir: String, private val cacheDi
 				error.message ?: "LiteRT generation failed."
 			)
 		}
+	}
+
+	override fun embedText(inputText: String): EdgeAiEmbedding {
+		val normalized = inputText.trim().lowercase()
+		if (normalized.isBlank()) {
+			return EdgeAiEmbedding(false, floatArrayOf(), runtimeKind, selectedBackend, "inputText is required.")
+		}
+
+		val size = 256
+		val vector = FloatArray(size)
+		val tokens = normalized.split(Regex("\\s+"))
+
+		for (token in tokens) {
+			var hash = 2166136261u
+			for (char in token) {
+				hash = hash xor char.code.toUInt()
+				hash *= 16777619u
+			}
+			val index = (hash.toInt() and Int.MAX_VALUE) % size
+			vector[index] += 1f
+		}
+
+		var sumSquares = 0f
+		for (value in vector) {
+			sumSquares += value * value
+		}
+		val magnitude = sqrt(sumSquares.toDouble()).toFloat()
+
+		if (magnitude > 0f) {
+			for (index in vector.indices) {
+				vector[index] = vector[index] / magnitude
+			}
+		}
+
+		return EdgeAiEmbedding(true, vector, runtimeKind, selectedBackend, "Embedding generated on-device.")
 	}
 
 	private fun resolveFile(path: String?): File? {

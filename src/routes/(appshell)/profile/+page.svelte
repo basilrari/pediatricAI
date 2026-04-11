@@ -1,14 +1,12 @@
 <script lang="ts">
 	import { appActions, appState } from '$lib/features/demo/app-state';
-
-	const patient = appActions.patient;
 </script>
 
 <section class="section-stack">
 	<div class="section-header">
 		<div>
 			<span class="section-label">Health passport</span>
-			<h1>{patient.name}'s Profile</h1>
+			<h1>{$appState.patientProfile.name}'s Profile</h1>
 		</div>
 	</div>
 
@@ -16,19 +14,19 @@
 		<div class="card-row align-start">
 			<div>
 				<p class="mini-label">Full name</p>
-				<h3>{patient.fullName}</h3>
+				<h3>{$appState.patientProfile.fullName}</h3>
 			</div>
-			<span class="status-pill">{patient.bloodType}</span>
+			<span class="status-pill">{$appState.patientProfile.bloodType}</span>
 		</div>
 
 		<div class="split-details">
 			<div>
 				<p class="mini-label">Date of birth</p>
-				<strong>{patient.dob}</strong>
+				<strong>{$appState.patientProfile.dob}</strong>
 			</div>
 			<div>
 				<p class="mini-label">Age</p>
-				<strong>{patient.ageLabel}</strong>
+				<strong>{$appState.patientProfile.ageLabel}</strong>
 			</div>
 		</div>
 	</article>
@@ -39,7 +37,7 @@
 		</div>
 		<div>
 			<h3>Allergic Status</h3>
-			<p>{patient.allergies.join(' • ')}</p>
+			<p>{$appState.patientProfile.allergies.join(' • ')}</p>
 		</div>
 	</article>
 

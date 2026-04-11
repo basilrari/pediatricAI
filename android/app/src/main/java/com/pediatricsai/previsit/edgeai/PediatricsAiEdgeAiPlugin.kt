@@ -56,4 +56,16 @@ class PediatricsAiEdgeAiPlugin : Plugin() {
 				.toJsObject()
 		)
 	}
+
+	@PluginMethod
+	fun embedText(call: PluginCall) {
+		val inputText = call.getString("inputText")
+
+		if (inputText.isNullOrBlank()) {
+			call.reject("inputText is required.")
+			return
+		}
+
+		call.resolve(engine.embedText(inputText).toJsObject())
+	}
 }

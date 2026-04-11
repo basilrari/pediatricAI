@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { appActions, appState, formatBytes } from '$lib/features/demo/app-state';
 
 	let uploadInput: HTMLInputElement | null = null;
@@ -43,7 +44,15 @@
 
 	<div class="report-list">
 		{#each $appState.reports as report (report.id)}
-			<article class="report-item glass-panel">
+			<button
+				type="button"
+				class="report-item glass-panel"
+				onclick={() => {
+					appActions.openReport(report.id);
+					void goto(`/reports/${encodeURIComponent(report.id)}`);
+				}}
+				aria-pressed={$appState.selectedReportId === report.id}
+			>
 				<div class={`report-icon tone-${report.tone}`}>
 					<span class="material-symbols-outlined icon-fill">{report.icon}</span>
 				</div>
@@ -55,7 +64,7 @@
 					<p>{report.subtitle}</p>
 				</div>
 				<span class="material-symbols-outlined chevron">chevron_right</span>
-			</article>
+			</button>
 		{/each}
 
 		<button type="button" class="upload-card" onclick={() => void appActions.uploadExternalReport(uploadInput)}>
@@ -199,6 +208,13 @@
 		border-radius: 1.2rem;
 		padding: 1rem;
 		border: 1px solid rgba(172, 179, 182, 0.2);
+		width: 100%;
+		text-align: left;
+		background: rgba(255, 255, 255, 0.72);
+	}
+	.report-item[aria-pressed='true'] {
+		border-color: rgba(22, 107, 93, 0.4);
+		box-shadow: 0 10px 22px rgba(22, 107, 93, 0.1);
 	}
 	.report-icon {
 		border-radius: 999px;
