@@ -36,17 +36,17 @@
 		<main class="content">
 			{@render children()}
 		</main>
-
-		<nav class="bottom-nav" aria-label="Primary">
-			{#each navItems as item (item.href)}
-				<a href={item.href} class:active-nav={isActive($page.url.pathname, item.href)}>
-					<span class="material-symbols-outlined">{item.icon}</span>
-					<span>{item.label}</span>
-				</a>
-			{/each}
-		</nav>
 	</div>
 </div>
+
+<nav class="bottom-nav" aria-label="Primary">
+	{#each navItems as item (item.href)}
+		<a href={item.href} class:active-nav={isActive($page.url.pathname, item.href)}>
+			<span class="material-symbols-outlined">{item.icon}</span>
+			<span>{item.label}</span>
+		</a>
+	{/each}
+</nav>
 
 <style>
 	.screen-shell {
@@ -130,8 +130,9 @@
 	.bottom-nav {
 		position: fixed;
 		bottom: 0;
-		left: 0;
-		right: 0;
+		left: 50%;
+		transform: translateX(-50%);
+		width: min(100%, 34rem);
 		z-index: 9999;
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);

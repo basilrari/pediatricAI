@@ -10,10 +10,15 @@
 
 	onMount(() => {
 		if (!Capacitor.isNativePlatform()) return;
-
-		void StatusBar.setOverlaysWebView({ overlay: true });
-		void StatusBar.setStyle({ style: Style.Dark });
-		void StatusBar.hide();
+		void (async () => {
+			try {
+				await StatusBar.setOverlaysWebView({ overlay: true });
+				await StatusBar.setStyle({ style: Style.Dark });
+				await StatusBar.hide();
+			} catch {
+				// Ignore if the native status bar API is unavailable on this runtime.
+			}
+		})();
 	});
 </script>
 

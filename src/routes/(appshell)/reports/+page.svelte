@@ -14,7 +14,7 @@
 
 	<div class="metric-grid">
 		{#each $appState.growthMetrics as metric (metric.id)}
-			<article class={`metric-card tone-${metric.tone}`}>
+			<article class={`metric-card tone-${metric.tone} glass-panel`}>
 				<div class="card-row align-start">
 					<div>
 						<p class="metric-label">{metric.label}</p>
@@ -38,11 +38,12 @@
 
 	<div class="card-row">
 		<h2 class="section-title">Recent Reports</h2>
+		<button type="button" class="text-button">View archive</button>
 	</div>
 
 	<div class="report-list">
 		{#each $appState.reports as report (report.id)}
-			<article class="report-item">
+			<article class="report-item glass-panel">
 				<div class={`report-icon tone-${report.tone}`}>
 					<span class="material-symbols-outlined icon-fill">{report.icon}</span>
 				</div>
@@ -53,6 +54,7 @@
 					</div>
 					<p>{report.subtitle}</p>
 				</div>
+				<span class="material-symbols-outlined chevron">chevron_right</span>
 			</article>
 		{/each}
 
@@ -106,6 +108,7 @@
 	}
 	.section-header h1 {
 		font-size: 2.2rem;
+		letter-spacing: -0.02em;
 	}
 	.card-row {
 		display: flex;
@@ -118,12 +121,11 @@
 	}
 	.metric-grid {
 		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		grid-template-columns: 1fr;
 		gap: 0.9rem;
 	}
 	.metric-card {
-		background: rgba(255, 255, 255, 0.7);
-		border-radius: 1.5rem;
+		border-radius: 1.35rem;
 		padding: 1.25rem;
 		border: 1px solid rgba(172, 179, 182, 0.24);
 		box-shadow: 0 12px 24px rgba(22, 107, 93, 0.04);
@@ -194,7 +196,6 @@
 		display: flex;
 		align-items: center;
 		gap: 0.9rem;
-		background: rgba(255, 255, 255, 0.7);
 		border-radius: 1.2rem;
 		padding: 1rem;
 		border: 1px solid rgba(172, 179, 182, 0.2);
@@ -209,6 +210,10 @@
 	}
 	.report-copy {
 		flex: 1;
+	}
+	.chevron {
+		color: var(--outline);
+		opacity: 0.75;
 	}
 	.report-copy p {
 		margin: 0.25rem 0 0;
@@ -233,6 +238,7 @@
 	.upload-card {
 		border: 2px dashed rgba(172, 179, 182, 0.45);
 		background: transparent;
+		min-height: 6.25rem;
 	}
 	.uploaded-file {
 		background: var(--surface-low);
@@ -246,5 +252,21 @@
 	.uploaded-file p {
 		margin: 0.2rem 0 0;
 		color: var(--text-muted);
+	}
+	.text-button {
+		padding: 0;
+		font-size: 0.9rem;
+		font-weight: 700;
+		color: var(--primary);
+	}
+	.glass-panel {
+		background: rgba(255, 255, 255, 0.72);
+		backdrop-filter: blur(16px);
+	}
+
+	@media (min-width: 720px) {
+		.metric-grid {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+		}
 	}
 </style>
