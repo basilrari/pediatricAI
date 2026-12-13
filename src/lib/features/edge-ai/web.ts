@@ -19,6 +19,67 @@ let modelLoaded = false;
 let selectedBackend: EdgeAiStatus['backend'] = 'stub';
 let selectedModelId = GEMMA_DEFAULT_MODEL_ID;
 let selectedModelPath = '';
+const VOICE_NOTE_CLASSIFY_PREFIX = '[[VOICE_NOTE_CLASSIFY_JSON]]';
+
+function extractVoiceNoteFromPrompt(prompt: string) {
+	const match = prompt.match(/Voice note:\s*([\s\S]*)$/i);
+	return (match?.[1] ?? prompt).trim();
+}
+
+function classifyVoiceNoteCategory(noteText: string) {
+	const normalized = noteText.toLowerCase();
+	if (
+		normalized.includes('dose') ||
+		normalized.includes('dosage') ||
+		normalized.includes('medicine') ||
+		normalized.includes('medication') ||
+		normalized.includes('antibiotic')
+	) {
+		return {
+			category: 'prescription_update',
+			title: 'Prescription update',
+			source: 'prescriptions',
+			reason: 'Medication-related terms were detected.'
+		} as const;
+	}
+
+	if (
+		normalized.includes('allergy') ||
+		normalized.includes('milestone') ||
+		normalized.includes('special need') ||
+		normalized.includes('baseline')
+	) {
+		return {
+			category: 'clinical_status_update',
+			title: 'Clinical status update',
+			source: 'clinical_status',
+			reason: 'Baseline or clinical-status terms were detected.'
+		} as const;
+	}
+
+	if (
+		normalized.includes('cough') ||
+		normalized.includes('fever') ||
+		normalized.includes('vomit') ||
+		normalized.includes('pain') ||
+		normalized.includes('symptom') ||
+		normalized.includes('since')
+	) {
+		return {
+			category: 'symptom_timeline_update',
+			title: 'Symptom timeline update',
+			source: 'symptom_timeline',
+			reason: 'Symptom progression terms were detected.'
+		} as const;
+	}
+
+	return {
+		category: 'clinical_transcription_update',
+		title: 'Clinical transcription',
+		source: 'transcriptions',
+		reason: 'No strong category signal was detected. Defaulting to clinical transcription.'
+	} as const;
+}
 
 export class EdgeAiBridgeWeb extends WebPlugin implements EdgeAiBridgePlugin {
 	private readonly embeddingSize = 256;
@@ -136,6 +197,61 @@ export class EdgeAiBridgeWeb extends WebPlugin implements EdgeAiBridgePlugin {
 				runtime: 'stub',
 				backend: selectedBackend,
 				message: 'Model is not loaded yet.'
+			};
+		}
+
+		if (options.inputText.startsWith(VOICE_NOTE_CLASSIFY_PREFIX)) {
+			const prompt = options.inputText.replace(VOICE_NOTE_CLASSIFY_PREFIX, '').trim();
+			const noteText = extractVoiceNoteFromPrompt(prompt);
+			const decision = classifyVoiceNoteCategory(noteText);
+			const summary = noteText.slice(0, 140) || 'Voice note captured.';
+			const tableRows =
+				decision.category === 'symptom_timeline_update'
+					? [
+							{ key: 'symptom_description', value: summary },
+							{ key: 'severity_score', value: '3' },
+							{ key: 'is_emergency', value: 'false' },
+							{ key: 'observed_at', value: new Date().toISOString() }
+					  ]
+					: decision.category === 'prescription_update'
+						? [
+								{ key: 'med_name', value: 'Not specified' },
+								{ key: 'dosage_frequency', value: 'Not specified' },
+								{ key: 'start_date', value: new Date().toISOString().slice(0, 10) },
+								{ key: 'end_date', value: '' },
+								{ key: 'notes', value: summary },
+								{ key: 'issued_at', value: new Date().toISOString() }
+						  ]
+						: decision.category === 'clinical_status_update'
+							? [
+									{ key: 'allergies', value: 'No update' },
+									{ key: 'special_needs_status', value: 'No update' },
+									{ key: 'developmental_milestones_achieved', value: 'No update' },
+									{ key: 'source_type', value: 'voice_note' },
+									{ key: 'recorded_at', value: new Date().toISOString() }
+							  ]
+							: [
+									{ key: 'doctor_name', value: 'Parent voice note' },
+									{ key: 'raw_text', value: noteText },
+									{ key: 'created_at', value: new Date().toISOString() }
+							  ];
+
+			return {
+				ok: true,
+				report: JSON.stringify(
+					{
+						category: decision.category,
+						title: decision.title,
+						summary,
+						confidence: 0.66,
+						reason: decision.reason,
+						table_rows: tableRows
+					},
+					null,
+					2
+				),
+				runtime: 'stub',
+				backend: selectedBackend
 			};
 		}
 

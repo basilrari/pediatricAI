@@ -39,7 +39,9 @@
 
 	<div class="card-row">
 		<h2 class="section-title">Recent Reports</h2>
-		<button type="button" class="text-button">View archive</button>
+		<button type="button" class="text-button" onclick={() => void goto('/reports/search')}>
+			Ask reports
+		</button>
 	</div>
 
 	<div class="report-list">

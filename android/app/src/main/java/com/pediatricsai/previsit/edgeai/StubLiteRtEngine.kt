@@ -12,6 +12,7 @@ import java.io.FileInputStream
 import kotlin.math.sqrt
 
 class StubLiteRtEngine(private val nativeLibraryDir: String, private val cacheDir: String) : LiteRtEngine {
+	private val voiceNoteClassifyPrefix = "[[VOICE_NOTE_CLASSIFY_JSON]]"
 	private var initialized = false
 	private var modelLoaded = false
 	private var selectedModelId = "gemma-4-E2B-it"
@@ -138,17 +139,21 @@ class StubLiteRtEngine(private val nativeLibraryDir: String, private val cacheDi
 		}
 
 		val prompt =
-			buildString {
-				appendLine("You are a pediatric clinical summarization assistant.")
-				appendLine("Generate a concise pre-visit report with these headings:")
-				appendLine("Chief Concern, Timeline, Relevant History, Risk Flags, Suggested Next Questions.")
-				appendLine("Keep language clinician-friendly and factual.")
-				appendLine()
-				appendLine("Patient Context:")
-				appendLine(patientContext ?: "Not provided.")
-				appendLine()
-				appendLine("Input Notes:")
-				appendLine(inputText)
+			if (inputText.startsWith(voiceNoteClassifyPrefix)) {
+				inputText.removePrefix(voiceNoteClassifyPrefix).trimStart()
+			} else {
+				buildString {
+					appendLine("You are a pediatric clinical summarization assistant.")
+					appendLine("Generate a concise pre-visit report with these headings:")
+					appendLine("Chief Concern, Timeline, Relevant History, Risk Flags, Suggested Next Questions.")
+					appendLine("Keep language clinician-friendly and factual.")
+					appendLine()
+					appendLine("Patient Context:")
+					appendLine(patientContext ?: "Not provided.")
+					appendLine()
+					appendLine("Input Notes:")
+					appendLine(inputText)
+				}
 			}
 
 		return try {
@@ -252,7 +257,8 @@ class StubLiteRtEngine(private val nativeLibraryDir: String, private val cacheDi
 		ConversationConfig(
 			systemInstruction =
 				Contents.of(
-					"You are a pediatric pre-visit summarization assistant. Generate concise, safety-aware notes."
+					"You are a pediatric clinical assistant. Follow the user's task instructions exactly. " +
+						"When the user requests JSON output, return strict valid JSON only without markdown."
 				)
 		)
 

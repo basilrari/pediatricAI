@@ -6,6 +6,7 @@
 	const selectedReport = $derived($appState.reports.find((report) => report.id === reportId) ?? null);
 	const reportSource = $derived(resolveReportSource(reportId, Object.keys($appState.csvTablesBySource)));
 	const csvTable = $derived(reportSource ? $appState.csvTablesBySource[reportSource] ?? null : null);
+	const fallbackRows = $derived($appState.reportTableById[reportId] ?? []);
 	const doctorColumns = $derived(
 		csvTable ? getDoctorColumns(reportSource, csvTable.columns) : []
 	);
@@ -77,6 +78,7 @@
 			'dosage_frequency'
 		].includes(column);
 	}
+
 </script>
 
 <section class="detail-stack">
@@ -113,9 +115,31 @@
 						</table>
 					</div>
 				</div>
+			{:else if fallbackRows.length}
+				<div class="table-scroll">
+					<div class="table-inner">
+						<table>
+							<thead>
+								<tr>
+									<th>Field</th>
+									<th class="wide-column">Value</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each fallbackRows as row, rowIndex (`fallback-${row.key}-${rowIndex}`)}
+									<tr>
+										<td>{row.key}</td>
+										<td class="wide-column">{row.value}</td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				</div>
 			{:else}
 				<p class="empty-copy">No doctor-ready table is available for this report.</p>
 			{/if}
+
 		</article>
 	{:else}
 		<article class="details-card glass-panel">

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { appActions, appState } from '$lib/features/demo/app-state';
 	import { capturePresets } from '$lib/features/demo/domain';
 </script>
@@ -18,11 +19,11 @@
 				<span class="material-symbols-outlined icon-fill">mic</span>
 			</div>
 			<div class="wave-bars" aria-hidden="true">
-				{#each [18, 28, 40, 32, 40, 28, 18] as height (`voice-${height}`)}
+				{#each [18, 28, 40, 32, 40, 28, 18] as height, index (`voice-${index}`)}
 					<div style={`height: ${height}px`}></div>
 				{/each}
 			</div>
-			<strong>{$appState.isCapturing ? 'Stop Recording' : 'Voice Note'}</strong>
+			<strong>{$appState.isCapturing ? 'Stop Listening' : 'Voice Note'}</strong>
 		</button>
 
 		<button type="button" class="capture-card photo-card" onclick={() => void appActions.capturePhotoSummary()}>
@@ -77,9 +78,19 @@
 			<span class="material-symbols-outlined">close</span>
 			Cancel
 		</button>
-		<button type="button" class="primary-button flex-button save-button" onclick={() => appActions.saveCapture()}>
+		<button
+			type="button"
+			class="primary-button flex-button save-button"
+			disabled={$appState.isSavingCapture}
+			onclick={async () => {
+				if ($appState.isSavingCapture) return;
+				const reportId = await appActions.saveCapture();
+				if (!reportId) return;
+				await goto(`/reports/${encodeURIComponent(reportId)}`);
+			}}
+		>
 			<span class="material-symbols-outlined icon-fill">check_circle</span>
-			Save and structure data
+			{$appState.isSavingCapture ? 'Saving...' : 'Save and structure data'}
 		</button>
 	</div>
 </section>
@@ -250,6 +261,10 @@
 	.primary-button {
 		background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dim) 100%);
 		color: #fff;
+	}
+	.primary-button:disabled {
+		opacity: 0.72;
+		cursor: not-allowed;
 	}
 	.secondary-button {
 		background: var(--surface-high);

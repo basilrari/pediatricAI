@@ -5,6 +5,11 @@ export interface PersistedStoreSnapshot {
 	nextVisitCard: NextVisitCard;
 	reports: ReportItem[];
 	growthMetrics: GrowthMetric[];
+	reportEmbeddingsById: Record<string, number[]>;
+	voiceEntriesByReportId: Record<
+		string,
+		Array<{ at: string; category: string; confidence: number; note: string }>
+	>;
 	reportDetailsById: Record<string, string[]>;
 	reportTableById: Record<string, Array<{ key: string; value: string }>>;
 	csvTablesBySource: Record<string, { columns: string[]; rows: string[][] }>;

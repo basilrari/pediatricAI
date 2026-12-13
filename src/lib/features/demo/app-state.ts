@@ -15,10 +15,12 @@ import {
 	captureCameraPhoto,
 	pickFilesFromInput,
 	sharePassportSummary,
-	startVoiceCapture as beginVoiceCapture,
-	stopVoiceCapture as finishVoiceCapture,
 	type PickedFileResult
 } from '$lib/features/media/device';
+import {
+	startLiveEnglishTranscription,
+	type LiveTranscriptionSession
+} from '$lib/features/media/transcription';
 import {
 	capturePresets,
 	type CapturePreset,
@@ -55,12 +57,18 @@ export interface DemoState {
 	latestCaptureLabel: string;
 	recordedAudioUrl: string;
 	recordedAudioDurationMs: number;
+	isSavingCapture: boolean;
 	capturedPhotoUrl: string;
 	uploadedFiles: PickedFileResult[];
 	patientProfile: PatientProfile;
 	nextVisitCard: NextVisitCard;
 	reports: ReportItem[];
 	growthMetrics: GrowthMetric[];
+	reportEmbeddingsById: Record<string, number[]>;
+	voiceEntriesByReportId: Record<
+		string,
+		Array<{ at: string; category: string; confidence: number; note: string }>
+	>;
 	developmentNotes: string;
 	generatedReport: string;
 	reportError: string;
@@ -86,6 +94,27 @@ export interface DemoState {
 	};
 }
 
+export interface ReportRowSearchMatch {
+	id: string;
+	reportId: string;
+	reportTitle: string;
+	source: string;
+	rowIndex: number;
+	similarity: number;
+	row: Array<{ key: string; value: string }>;
+	preview: string;
+}
+
+interface SearchableReportRow {
+	id: string;
+	reportId: string;
+	reportTitle: string;
+	source: string;
+	rowIndex: number;
+	row: Array<{ key: string; value: string }>;
+	text: string;
+}
+
 const MINI_LM_DEBUG_ENABLED = (import.meta.env.VITE_DEBUG_MINILM ?? 'true') === 'true';
 const SOURCE_TO_ICON = {
 	transcriptions: 'description',
@@ -104,6 +133,79 @@ const SOURCE_TO_TONE = {
 	child_profile: 'secondary',
 	biometrics: 'tertiary'
 } as const satisfies Record<RagDocument['sourceTable'], ReportItem['tone']>;
+
+type VoiceReportCategory =
+	| 'symptom_timeline_update'
+	| 'clinical_transcription_update'
+	| 'prescription_update'
+	| 'clinical_status_update';
+
+interface VoiceNoteClassificationDecision {
+	category: VoiceReportCategory;
+	title: string;
+	summary: string;
+	confidence: number;
+	reason: string;
+	tableRows: Array<{ key: string; value: string }>;
+	rawModelOutput?: string;
+}
+
+const VOICE_NOTE_CLASSIFY_PREFIX = '[[VOICE_NOTE_CLASSIFY_JSON]]';
+const VOICE_REPORT_CATEGORY_META: Record<
+	VoiceReportCategory,
+	{ title: string; icon: string; tone: ReportItem['tone']; source: string }
+> = {
+	symptom_timeline_update: {
+		title: 'Symptom timeline update',
+		icon: 'stethoscope',
+		tone: 'secondary',
+		source: 'symptom_timeline'
+	},
+	clinical_transcription_update: {
+		title: 'Clinical transcription',
+		icon: 'description',
+		tone: 'primary',
+		source: 'transcriptions'
+	},
+	prescription_update: {
+		title: 'Prescription update',
+		icon: 'medication',
+		tone: 'tertiary',
+		source: 'prescriptions'
+	},
+	clinical_status_update: {
+		title: 'Clinical status update',
+		icon: 'monitor_heart',
+		tone: 'primary',
+		source: 'clinical_status'
+	}
+};
+
+const VOICE_CATEGORY_COLUMNS: Record<VoiceReportCategory, string[]> = {
+	symptom_timeline_update: ['symptom_description', 'severity_score', 'is_emergency', 'observed_at'],
+	clinical_transcription_update: ['doctor_name', 'raw_text', 'created_at'],
+	prescription_update: ['med_name', 'dosage_frequency', 'start_date', 'end_date', 'notes', 'issued_at'],
+	clinical_status_update: [
+		'allergies',
+		'special_needs_status',
+		'developmental_milestones_achieved',
+		'source_type',
+		'recorded_at'
+	]
+};
+
+const SEARCHABLE_COLUMNS_BY_SOURCE: Record<string, string[]> = {
+	transcriptions: ['doctor_name', 'raw_text', 'created_at'],
+	symptom_timeline: ['symptom_description', 'severity_score', 'is_emergency', 'observed_at'],
+	prescriptions: ['med_name', 'dosage_frequency', 'start_date', 'end_date', 'notes', 'issued_at'],
+	clinical_status: [
+		'allergies',
+		'special_needs_status',
+		'developmental_milestones_achieved',
+		'source_type',
+		'recorded_at'
+	]
+};
 
 const csvTablesAtBoot = loadCsvTablesFromCsv();
 const csvDocumentsAtBoot = loadRagDocumentsFromCsv();
@@ -124,12 +226,15 @@ const initialState: DemoState = {
 	latestCaptureLabel: capturePresets[0].label,
 	recordedAudioUrl: '',
 	recordedAudioDurationMs: 0,
+	isSavingCapture: false,
 	capturedPhotoUrl: '',
 	uploadedFiles: [],
 	patientProfile: defaultPatientProfile,
 	nextVisitCard: defaultNextVisitCard,
 	reports: defaultCsvState?.reports ?? [],
 	growthMetrics: defaultCsvState?.growthMetrics ?? [],
+	reportEmbeddingsById: defaultCsvState?.reportEmbeddingsById ?? {},
+	voiceEntriesByReportId: defaultCsvState?.voiceEntriesByReportId ?? {},
 	developmentNotes:
 		'Leo is asking more questions, enjoys picture books, and has been tolerating daycare transitions better this week.',
 	generatedReport: '',
@@ -160,6 +265,9 @@ export const appState = writable<DemoState>(initialState);
 
 let toastTimeout: ReturnType<typeof setTimeout> | null = null;
 let ragDocuments: RagDocument[] = [];
+let activeTranscriptionSession: LiveTranscriptionSession | null = null;
+let hasHydratedStoreSnapshot = false;
+const reportRowEmbeddingCache = new Map<string, number[]>();
 
 function showToast(message: string) {
 	appState.update((state) => ({ ...state, toastMessage: message, toastVisible: true }));
@@ -173,18 +281,21 @@ function showToast(message: string) {
 async function ensureRagReady() {
 	if (ragDocuments.length > 0) return ragDocuments;
 
-	const csvTables = loadCsvTablesFromCsv();
-	appState.update((state) => ({
-		...state,
-		csvTablesBySource: Object.fromEntries(
-			csvTables.map((table) => [table.sourceTable, { columns: table.columns, rows: table.rows }])
-		)
-	}));
-
 	const baseDocuments = loadRagDocumentsFromCsv();
 	ragDocuments = await hydrateDocumentsWithEmbeddings(baseDocuments, embedTextForRag);
 
-	seedStateFromCsvDocuments(ragDocuments);
+	// Do not overwrite restored local snapshot data during startup hydration.
+	if (!hasHydratedStoreSnapshot) {
+		const csvTables = loadCsvTablesFromCsv();
+		appState.update((state) => ({
+			...state,
+			csvTablesBySource: Object.fromEntries(
+				csvTables.map((table) => [table.sourceTable, { columns: table.columns, rows: table.rows }])
+			)
+		}));
+
+		seedStateFromCsvDocuments(ragDocuments);
+	}
 
 	appState.update((state) => ({
 		...state,
@@ -199,6 +310,7 @@ async function hydrateStateFromStoreDb() {
 	const snapshot = await getStoreSnapshotFromDb();
 	if (snapshot && isCsvSnapshot(snapshot)) {
 		applyStoreSnapshot(snapshot);
+		hasHydratedStoreSnapshot = true;
 		return;
 	}
 
@@ -213,6 +325,8 @@ async function hydrateStateFromStoreDb() {
 		nextVisitCard: derived.nextVisitCard,
 		reports: derived.reports,
 		growthMetrics: derived.growthMetrics,
+		reportEmbeddingsById: derived.reportEmbeddingsById,
+		voiceEntriesByReportId: derived.voiceEntriesByReportId,
 		reportDetailsById: derived.reportDetailsById,
 		reportTableById: derived.reportTableById,
 		csvTablesBySource: derived.csvTablesBySource,
@@ -221,13 +335,13 @@ async function hydrateStateFromStoreDb() {
 
 	applyStoreSnapshot(seedSnapshot);
 	await saveStoreSnapshotToDb(seedSnapshot);
+	hasHydratedStoreSnapshot = true;
 }
 
 function isCsvSnapshot(snapshot: PersistedStoreSnapshot) {
 	const hasCsvTables = Object.keys(snapshot.csvTablesBySource).length > 0;
-	const hasCsvReports = snapshot.reports.some((report) => report.id.startsWith('csv-'));
 	const hasPatient = Boolean(snapshot.patientProfile?.fullName);
-	return hasCsvTables && hasCsvReports && hasPatient;
+	return hasCsvTables && hasPatient;
 }
 
 function applyStoreSnapshot(snapshot: PersistedStoreSnapshot) {
@@ -237,6 +351,14 @@ function applyStoreSnapshot(snapshot: PersistedStoreSnapshot) {
 		nextVisitCard: snapshot.nextVisitCard ?? state.nextVisitCard,
 		reports: snapshot.reports.length ? snapshot.reports : state.reports,
 		growthMetrics: snapshot.growthMetrics.length ? snapshot.growthMetrics : state.growthMetrics,
+		reportEmbeddingsById: {
+			...state.reportEmbeddingsById,
+			...(snapshot.reportEmbeddingsById ?? {})
+		},
+		voiceEntriesByReportId: {
+			...state.voiceEntriesByReportId,
+			...(snapshot.voiceEntriesByReportId ?? {})
+		},
 		reportDetailsById: { ...state.reportDetailsById, ...snapshot.reportDetailsById },
 		reportTableById: { ...state.reportTableById, ...snapshot.reportTableById },
 		csvTablesBySource: Object.keys(snapshot.csvTablesBySource).length
@@ -253,6 +375,8 @@ async function persistCurrentStoreSnapshot() {
 		nextVisitCard: state.nextVisitCard,
 		reports: state.reports,
 		growthMetrics: state.growthMetrics,
+		reportEmbeddingsById: state.reportEmbeddingsById,
+		voiceEntriesByReportId: state.voiceEntriesByReportId,
 		reportDetailsById: state.reportDetailsById,
 		reportTableById: state.reportTableById,
 		csvTablesBySource: state.csvTablesBySource,
@@ -261,7 +385,9 @@ async function persistCurrentStoreSnapshot() {
 	await saveStoreSnapshotToDb(snapshot);
 }
 
-async function embedTextForRag(inputText: string) {
+async function embedTextForRag(inputText: string, options: { allowFallback?: boolean } = {}) {
+	const allowFallback = options.allowFallback !== false;
+
 	if (MINI_LM_DEBUG_ENABLED) {
 		appState.update((state) => ({
 			...state,
@@ -294,6 +420,10 @@ async function embedTextForRag(inputText: string) {
 			}
 			return miniLmEmbedding;
 		}
+
+		if (!allowFallback) {
+			throw new Error('MiniLM returned an empty embedding vector.');
+		}
 	} catch {
 		if (MINI_LM_DEBUG_ENABLED) {
 			appState.update((state) => ({
@@ -307,6 +437,9 @@ async function embedTextForRag(inputText: string) {
 					lastError: 'MiniLM embedding failed'
 				}
 			}));
+		}
+		if (!allowFallback) {
+			throw new Error('MiniLM embedding failed.');
 		}
 		// Fallback is handled below for runtimes where transformers.js cannot initialize.
 	}
@@ -326,6 +459,8 @@ function seedStateFromCsvDocuments(documents: RagDocument[]) {
 		nextVisitCard: derived.nextVisitCard,
 		reports: derived.reports.length ? derived.reports : state.reports,
 		growthMetrics: derived.growthMetrics.length ? derived.growthMetrics : state.growthMetrics,
+		reportEmbeddingsById: { ...state.reportEmbeddingsById, ...derived.reportEmbeddingsById },
+		voiceEntriesByReportId: { ...state.voiceEntriesByReportId, ...derived.voiceEntriesByReportId },
 		reportDetailsById: { ...state.reportDetailsById, ...derived.reportDetailsById },
 		reportTableById: { ...state.reportTableById, ...derived.reportTableById },
 		csvTablesBySource: Object.keys(derived.csvTablesBySource).length
@@ -381,6 +516,8 @@ function deriveCsvState(
 		nextVisitCard,
 		reports,
 		growthMetrics,
+		reportEmbeddingsById: {},
+		voiceEntriesByReportId: {},
 		reportDetailsById,
 		reportTableById,
 		csvTablesBySource
@@ -561,12 +698,464 @@ function formatTimestampLabel(timestamp: string) {
 	return parsed.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-async function cancelCaptureMedia() {
-	const state = get(appState);
-	if (!state.isCapturing) return;
+function normalizeVoiceCategory(input: unknown): VoiceReportCategory {
+	const normalized = String(input ?? '')
+		.trim()
+		.toLowerCase()
+		.replaceAll('-', '_')
+		.replaceAll(' ', '_');
+	if (normalized === 'symptom_timeline_update') return 'symptom_timeline_update';
+	if (normalized === 'clinical_transcription_update') return 'clinical_transcription_update';
+	if (normalized === 'clinical_transcription') return 'clinical_transcription_update';
+	if (normalized === 'transcriptions') return 'clinical_transcription_update';
+	if (normalized === 'prescription_update') return 'prescription_update';
+	if (normalized === 'prescriptions') return 'prescription_update';
+	if (normalized === 'clinical_status_update') return 'clinical_status_update';
+	if (normalized === 'clinical_status') return 'clinical_status_update';
+	return 'clinical_transcription_update';
+}
+
+function extractJsonObject(raw: string) {
+	const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? raw;
+	const firstBrace = fenced.indexOf('{');
+	const lastBrace = fenced.lastIndexOf('}');
+	if (firstBrace === -1 || lastBrace === -1 || firstBrace >= lastBrace) return null;
+	return fenced.slice(firstBrace, lastBrace + 1);
+}
+
+function sanitizeVoiceTableRows(input: unknown) {
+	if (!Array.isArray(input)) return [] as Array<{ key: string; value: string }>;
+
+	return input
+		.map((entry) => {
+			if (!entry || typeof entry !== 'object') return null;
+			const row = entry as Record<string, unknown>;
+			const key = String(row.key ?? '')
+				.trim()
+				.toLowerCase()
+				.replaceAll(' ', '_');
+			const value = String(row.value ?? '').trim();
+			if (!key || !value) return null;
+			return { key, value };
+		})
+		.filter((row): row is { key: string; value: string } => Boolean(row))
+		.slice(0, 10);
+}
+
+function buildVoiceFallbackDecision(noteText: string): VoiceNoteClassificationDecision {
+	const summary = noteText.slice(0, 140) || 'Voice note captured.';
+	return {
+		category: 'clinical_transcription_update',
+		title: VOICE_REPORT_CATEGORY_META.clinical_transcription_update.title,
+		summary,
+		confidence: 0,
+		reason: 'No reliable category was detected. Defaulted to Clinical transcription.',
+		tableRows: [
+			{ key: 'source', value: 'transcriptions' },
+			{ key: 'note', value: summary }
+		]
+	};
+}
+
+function parseVoiceDecisionFromModelOutput(
+	modelOutput: string,
+	noteText: string
+): VoiceNoteClassificationDecision | null {
+	const jsonObject = extractJsonObject(modelOutput);
+	if (!jsonObject) return null;
 
 	try {
-		await finishVoiceCapture();
+		const parsed = JSON.parse(jsonObject) as Record<string, unknown>;
+		const category = normalizeVoiceCategory(parsed.category);
+		const categoryMeta = VOICE_REPORT_CATEGORY_META[category];
+		const summary = String(parsed.summary ?? '')
+			.trim()
+			.slice(0, 220);
+		const confidenceRaw = Number(parsed.confidence);
+		const confidence = Number.isFinite(confidenceRaw)
+			? Math.max(0, Math.min(1, confidenceRaw))
+			: 0;
+		const reason = String(parsed.reason ?? '').trim() || 'No reason provided.';
+		const modelRows = sanitizeVoiceTableRows(parsed.table_rows);
+		const allowedKeys = new Set(VOICE_CATEGORY_COLUMNS[category]);
+		const filteredRows = modelRows.filter((row) => allowedKeys.has(row.key));
+		const tableRows = filteredRows.length
+			? filteredRows
+			: [
+					{
+						key: VOICE_CATEGORY_COLUMNS[category][0],
+						value: summary || noteText.slice(0, 140) || 'Voice note captured.'
+					}
+				];
+
+		return {
+			category,
+			title: String(parsed.title ?? '').trim() || categoryMeta.title,
+			summary: summary || noteText.slice(0, 140) || categoryMeta.title,
+			confidence,
+			reason,
+			tableRows,
+			rawModelOutput: modelOutput
+		};
+	} catch {
+		return null;
+	}
+}
+
+function buildVoiceClassificationPrompt(noteText: string, patient: PatientProfile) {
+	return [
+		'You are a pediatric documentation classifier.',
+		'Decide the best report category for a single voice symptom note.',
+		'Return ONLY one JSON object. Do not return markdown.',
+		'Allowed categories (MUST choose one): symptom_timeline_update, clinical_transcription_update, prescription_update, clinical_status_update.',
+		'Category rules:',
+		'- symptom_timeline_update: symptom onset, severity, duration, progression, fever/cough/vomiting/pain timeline.',
+		'- clinical_transcription_update: general clinical narration, parent-described observations, free-text transcript content.',
+		'- prescription_update: medication usage, dosage, frequency, start/stop, side effects, adherence.',
+		'- clinical_status_update: allergy updates, baseline condition change, development status, risk flags.',
+		'Use section column structures from existing reports:',
+		'- symptom_timeline_update table_rows keys: symptom_description, severity_score, is_emergency, observed_at.',
+		'- clinical_transcription_update table_rows keys: doctor_name, raw_text, created_at.',
+		'- prescription_update table_rows keys: med_name, dosage_frequency, start_date, end_date, notes, issued_at.',
+		'- clinical_status_update table_rows keys: allergies, special_needs_status, developmental_milestones_achieved, source_type, recorded_at.',
+		'Output schema:',
+		'{',
+		'  "category": "<one of allowed categories>",',
+		'  "title": "<doctor-friendly short title>",',
+		'  "summary": "<one line summary max 140 chars>",',
+		'  "confidence": <number between 0 and 1>,',
+		'  "reason": "<brief explanation>",',
+		'  "table_rows": [{"key":"<field>","value":"<value>"}]',
+		'}',
+		'Output 4-8 table_rows using ONLY allowed keys for the chosen category.',
+		'Do not include technical IDs. Do not invent a new category.',
+		'',
+		`Patient: ${patient.fullName} (${patient.ageLabel}), blood type ${patient.bloodType}.`,
+		`Voice note: ${noteText}`
+	].join('\n');
+}
+
+async function classifyVoiceNoteWithGemma(
+	noteText: string,
+	patient: PatientProfile
+): Promise<VoiceNoteClassificationDecision> {
+	const fallback = buildVoiceFallbackDecision(noteText);
+	if (!get(edgeAiState).status?.modelLoaded) {
+		return fallback;
+	}
+
+	try {
+		const modelResult = await generateEdgeAiReport({
+			inputText: `${VOICE_NOTE_CLASSIFY_PREFIX}\n${buildVoiceClassificationPrompt(noteText, patient)}`,
+			patientContext: `${patient.fullName} (${patient.ageLabel})`
+		});
+		if (!modelResult.ok || !modelResult.report.trim()) {
+			return fallback;
+		}
+
+		const parsed = parseVoiceDecisionFromModelOutput(modelResult.report, noteText);
+		return parsed ?? { ...fallback, rawModelOutput: modelResult.report };
+	} catch {
+		return fallback;
+	}
+}
+
+function resolveMatchedVoiceReportId(
+	state: DemoState,
+	decision: VoiceNoteClassificationDecision
+): string | null {
+	const source = VOICE_REPORT_CATEGORY_META[decision.category].source;
+	const matched = state.reports.find((report) => report.id.startsWith(`csv-${source}-`));
+	if (matched) return matched.id;
+
+	const matchedFromTables = Object.keys(state.reportTableById).find((id) =>
+		id.startsWith(`csv-${source}-`)
+	);
+	if (matchedFromTables) return matchedFromTables;
+
+	const transcriptionFallback = state.reports.find((report) => report.id.startsWith('csv-transcriptions-'));
+	if (transcriptionFallback) return transcriptionFallback.id;
+
+	const transcriptionFromTables = Object.keys(state.reportTableById).find((id) =>
+		id.startsWith('csv-transcriptions-')
+	);
+	if (transcriptionFromTables) return transcriptionFromTables;
+
+	return (
+		state.reports.find((report) => report.id.startsWith('csv-'))?.id ??
+		Object.keys(state.reportTableById).find((id) => id.startsWith('csv-')) ??
+		null
+	);
+}
+
+function upsertReportAsMostRecent(reports: ReportItem[], nextReport: ReportItem) {
+	const withoutCurrent = reports.filter((report) => report.id !== nextReport.id);
+	return [nextReport, ...withoutCurrent].slice(0, 6);
+}
+
+function lookupVoiceRowValue(
+	rows: Array<{ key: string; value: string }>,
+	key: string,
+	fallbackValue = ''
+) {
+	return rows.find((row) => row.key === key)?.value ?? fallbackValue;
+}
+
+function buildCsvRowFromVoiceDecision(args: {
+	decision: VoiceNoteClassificationDecision;
+	noteText: string;
+	timestampIso: string;
+	patientId: string;
+	columns: string[];
+}) {
+	const { decision, noteText, timestampIso, patientId, columns } = args;
+	const dateOnly = timestampIso.slice(0, 10);
+	const fallbackSummary = decision.summary || noteText.slice(0, 140);
+
+	const rowValues: Record<string, string> = {
+		child_id: patientId
+	};
+
+	if (decision.category === 'symptom_timeline_update') {
+		rowValues.symptom_description = lookupVoiceRowValue(
+			decision.tableRows,
+			'symptom_description',
+			fallbackSummary
+		);
+		rowValues.severity_score = lookupVoiceRowValue(decision.tableRows, 'severity_score', '3');
+		rowValues.is_emergency = lookupVoiceRowValue(decision.tableRows, 'is_emergency', 'false');
+		rowValues.observed_at = lookupVoiceRowValue(decision.tableRows, 'observed_at', timestampIso);
+	}
+
+	if (decision.category === 'clinical_transcription_update') {
+		rowValues.doctor_name = lookupVoiceRowValue(decision.tableRows, 'doctor_name', 'Parent voice note');
+		rowValues.raw_text = lookupVoiceRowValue(decision.tableRows, 'raw_text', noteText);
+		rowValues.created_at = lookupVoiceRowValue(decision.tableRows, 'created_at', timestampIso);
+	}
+
+	if (decision.category === 'prescription_update') {
+		rowValues.med_name = lookupVoiceRowValue(decision.tableRows, 'med_name', 'Not specified');
+		rowValues.dosage_frequency = lookupVoiceRowValue(
+			decision.tableRows,
+			'dosage_frequency',
+			'Not specified'
+		);
+		rowValues.start_date = lookupVoiceRowValue(decision.tableRows, 'start_date', dateOnly);
+		rowValues.end_date = lookupVoiceRowValue(decision.tableRows, 'end_date', '');
+		rowValues.notes = lookupVoiceRowValue(decision.tableRows, 'notes', noteText);
+		rowValues.issued_at = lookupVoiceRowValue(decision.tableRows, 'issued_at', timestampIso);
+	}
+
+	if (decision.category === 'clinical_status_update') {
+		rowValues.allergies = lookupVoiceRowValue(decision.tableRows, 'allergies', 'No update');
+		rowValues.special_needs_status = lookupVoiceRowValue(
+			decision.tableRows,
+			'special_needs_status',
+			'No update'
+		);
+		rowValues.developmental_milestones_achieved = lookupVoiceRowValue(
+			decision.tableRows,
+			'developmental_milestones_achieved',
+			'No update'
+		);
+		rowValues.source_type = lookupVoiceRowValue(decision.tableRows, 'source_type', 'voice_note');
+		rowValues.recorded_at = lookupVoiceRowValue(decision.tableRows, 'recorded_at', timestampIso);
+	}
+
+	return columns.map((column) => {
+		const directValue = rowValues[column];
+		if (typeof directValue === 'string') return directValue;
+		const tableValue = lookupVoiceRowValue(decision.tableRows, column, '');
+		if (tableValue) return tableValue;
+		if (column === 'child_id') return patientId;
+		return '';
+	});
+}
+
+function isTechnicalColumn(column: string) {
+	return (
+		column === 'child_id' ||
+		column === 'embedding' ||
+		column.endsWith('_id') ||
+		column === 'id'
+	);
+}
+
+function getSearchColumnsForSource(source: string, columns: string[]) {
+	const preferred = SEARCHABLE_COLUMNS_BY_SOURCE[source] ?? [];
+	const allowed = preferred.filter((column) => columns.includes(column));
+	if (allowed.length) return allowed;
+	return columns.filter((column) => !isTechnicalColumn(column));
+}
+
+function resolveRepresentativeReportForSource(state: DemoState, source: string) {
+	const byReportList = state.reports.find((report) => report.id.startsWith(`csv-${source}-`));
+	if (byReportList) return byReportList;
+
+	const byDetails = Object.keys(state.reportTableById).find((id) => id.startsWith(`csv-${source}-`));
+	if (byDetails) {
+		return {
+			id: byDetails,
+			title: source.replaceAll('_', ' '),
+			subtitle: '',
+			timeLabel: 'Recent',
+			icon: SOURCE_TO_ICON[source as keyof typeof SOURCE_TO_ICON] ?? 'description',
+			tone: SOURCE_TO_TONE[source as keyof typeof SOURCE_TO_TONE] ?? 'primary'
+		} as ReportItem;
+	}
+
+	return null;
+}
+
+function buildSearchableReportRows(state: DemoState): SearchableReportRow[] {
+	const rows: SearchableReportRow[] = [];
+
+	for (const [source, table] of Object.entries(state.csvTablesBySource)) {
+		const representative = resolveRepresentativeReportForSource(state, source);
+		if (!representative) continue;
+
+		const selectedColumns = getSearchColumnsForSource(source, table.columns);
+		if (!selectedColumns.length) continue;
+		const indices = selectedColumns.map((column) => table.columns.indexOf(column)).filter((index) => index >= 0);
+		if (!indices.length) continue;
+
+		table.rows.forEach((row, rowIndex) => {
+			const pairs = indices
+				.map((index) => ({ key: table.columns[index], value: String(row[index] ?? '').trim() }))
+				.filter((entry) => entry.value.length > 0);
+			if (!pairs.length) return;
+
+			const text = pairs.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
+			rows.push({
+				id: `${representative.id}-row-${rowIndex}`,
+				reportId: representative.id,
+				reportTitle: representative.title,
+				source,
+				rowIndex,
+				row: pairs,
+				text
+			});
+		});
+	}
+
+	for (const report of state.reports.filter((entry) => !entry.id.startsWith('csv-'))) {
+		const pairs =
+			state.reportTableById[report.id]?.filter((row) => !isTechnicalColumn(row.key) && row.value.trim()) ?? [];
+		if (!pairs.length) continue;
+
+		rows.push({
+			id: `${report.id}-row-0`,
+			reportId: report.id,
+			reportTitle: report.title,
+			source: 'local',
+			rowIndex: 0,
+			row: pairs,
+			text: pairs.map((entry) => `${entry.key}: ${entry.value}`).join(' | ')
+		});
+	}
+
+	return rows;
+}
+
+function cosineSimilarity(left: number[], right: number[]) {
+	const size = Math.min(left.length, right.length);
+	if (!size) return 0;
+
+	let dot = 0;
+	let leftNorm = 0;
+	let rightNorm = 0;
+	for (let index = 0; index < size; index += 1) {
+		const l = left[index];
+		const r = right[index];
+		dot += l * r;
+		leftNorm += l * l;
+		rightNorm += r * r;
+	}
+	if (leftNorm === 0 || rightNorm === 0) return 0;
+	return dot / (Math.sqrt(leftNorm) * Math.sqrt(rightNorm));
+}
+
+function getRowValue(row: Array<{ key: string; value: string }>, key: string) {
+	return row.find((entry) => entry.key === key)?.value?.trim() ?? '';
+}
+
+function cleanModelReplyText(raw: string) {
+	const unfenced = raw.replace(/```(?:json|markdown|md|text)?/gi, '').replace(/```/g, '');
+	return unfenced.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function buildReportSearchReplyFallback(queryText: string, matches: ReportRowSearchMatch[]) {
+	const topMatch = matches[0];
+	if (!topMatch) {
+		return 'I could not find a matching report row yet.';
+	}
+
+	const topScore = Math.round(topMatch.similarity * 100);
+	const topDoctor = getRowValue(topMatch.row, 'doctor_name');
+	const topDoctorSpeech = getRowValue(topMatch.row, 'raw_text') || getRowValue(topMatch.row, 'notes');
+	if (topDoctor && topDoctorSpeech) {
+		return `${topDoctor} said: "${topDoctorSpeech}". Confidence is ${topScore}% from the closest report row.`;
+	}
+
+	const topDetails = topMatch.row
+		.slice(0, 3)
+		.map((entry) => `${entry.key.replaceAll('_', ' ')}: ${entry.value}`)
+		.join('; ');
+
+	if (matches.length > 1) {
+		const secondScore = Math.round(matches[1].similarity * 100);
+		return `Top match confidence is ${topScore}% (${topDetails || topMatch.preview}). Next closest row is ${secondScore}%.`;
+	}
+
+	return `Top match confidence is ${topScore}% (${topDetails || topMatch.preview}).`;
+}
+
+function buildReportSearchReplyPrompt(queryText: string, matches: ReportRowSearchMatch[]) {
+	const evidence = matches
+		.slice(0, 5)
+		.map((match, index) => {
+			const confidence = Math.round(match.similarity * 100);
+			const doctor = getRowValue(match.row, 'doctor_name');
+			const rawText = getRowValue(match.row, 'raw_text');
+			const details = match.row.map((entry) => `${entry.key}: ${entry.value}`).join(' | ');
+			return [
+				`Match ${index + 1}`,
+				`confidence: ${confidence}%`,
+				`report: ${match.reportTitle}`,
+				`source: ${match.source}`,
+				`row: ${match.rowIndex + 1}`,
+				doctor ? `doctor_name: ${doctor}` : '',
+				rawText ? `raw_text: ${rawText}` : '',
+				`fields: ${details}`
+			]
+				.filter(Boolean)
+				.join('\n');
+		})
+		.join('\n\n');
+
+	return [
+		'You are an on-device pediatric report assistant.',
+		'Answer the user question using only the retrieved rows.',
+		'If doctor_name and raw_text are present, explicitly state "<doctor_name> said ...".',
+		'Mention confidence percentages from the evidence.',
+		'Use 2-4 short sentences in plain text.',
+		'Do not use markdown, bullet points, or JSON.',
+		`User question: ${queryText}`,
+		`Retrieved evidence:\n${evidence}`
+	].join('\n\n');
+}
+
+async function cancelCaptureMedia() {
+	const state = get(appState);
+	if (!state.isCapturing && !activeTranscriptionSession) return;
+
+	try {
+		if (activeTranscriptionSession) {
+			if (state.isCapturing) {
+				await activeTranscriptionSession.stop();
+			}
+			activeTranscriptionSession = null;
+		}
 	} catch {
 		// ignore
 	}
@@ -743,15 +1332,17 @@ export const appActions = {
 
 		if (state.isCapturing) {
 			try {
-				const recording = await finishVoiceCapture();
+				const finalText = activeTranscriptionSession ? await activeTranscriptionSession.stop() : '';
+				activeTranscriptionSession = null;
 				appState.update((next) => ({
 					...next,
 					isCapturing: false,
-					recordedAudioUrl: recording.audioUrl,
-					recordedAudioDurationMs: recording.durationMs,
+					recordedAudioUrl: '',
+					recordedAudioDurationMs: 0,
+					transcriptionText: finalText || next.transcriptionText,
 					latestCaptureLabel: 'Recorded voice note'
 				}));
-				showToast('Voice note recorded.');
+				showToast('Live transcription stopped.');
 			} catch (error) {
 				showToast(error instanceof Error ? error.message : 'Could not stop recording.');
 			}
@@ -759,21 +1350,53 @@ export const appActions = {
 			return;
 		}
 
-		await cancelCaptureMedia();
+		// If a previous session failed and left a stale handle, drop it without forcing stop.
+		if (activeTranscriptionSession && !state.isCapturing) {
+			activeTranscriptionSession = null;
+		}
+
+		appState.update((next) => ({
+			...next,
+			inputMode: 'voice',
+			recordedAudioUrl: '',
+			recordedAudioDurationMs: 0,
+			latestCaptureLabel: 'Starting microphone...',
+			transcriptionText: ''
+		}));
+
 		try {
-			await beginVoiceCapture();
-			appState.update((next) => ({
-				...next,
-				inputMode: 'voice',
-				isCapturing: true,
-				recordedAudioUrl: '',
-				recordedAudioDurationMs: 0,
-				latestCaptureLabel: 'Recording in progress',
-				transcriptionText:
-					'Audio recording is active. Tap Voice Note again to stop, then refine this note.'
-			}));
-			showToast('Recording started.');
+			activeTranscriptionSession = await startLiveEnglishTranscription(
+				(text) => {
+					appState.update((current) => ({
+						...current,
+						transcriptionText: text
+					}));
+				},
+				(active, reason) => {
+					const statusLabel = active
+						? 'Live transcription in progress'
+						: reason === 'starting'
+							? 'Starting microphone...'
+							: reason === 'retrying'
+								? 'Retrying speech service...'
+							: reason === 'error'
+								? 'Microphone unavailable'
+								: 'Voice note ready';
+
+					appState.update((current) => ({
+						...current,
+						isCapturing: active,
+						latestCaptureLabel: statusLabel
+					}));
+
+					if (!active && reason === 'error') {
+						activeTranscriptionSession = null;
+					}
+				}
+			);
+			showToast('Starting live English transcription...');
 		} catch (error) {
+			activeTranscriptionSession = null;
 			showToast(error instanceof Error ? error.message : 'Microphone capture failed.');
 		}
 	},
@@ -808,84 +1431,200 @@ export const appActions = {
 			isCapturing: false
 		}));
 	},
-	saveCapture() {
-		const state = get(appState);
-		const summary = createCaptureSummary(state);
-		const newReport: ReportItem = {
-			id: `local-${Date.now()}`,
-			title:
-				state.inputMode === 'voice'
-					? state.recordedAudioUrl
-						? 'Recorded voice symptom capture'
-						: 'Voice symptom note'
-					: state.capturedPhotoUrl
-						? 'Camera symptom capture'
-						: 'Photo symptom note',
-			subtitle: summary,
-			timeLabel: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-			icon: state.inputMode === 'voice' ? 'mic' : 'photo_camera',
-			tone: state.inputMode === 'voice' ? 'primary' : 'secondary'
-		};
+	async saveCapture() {
+		const beforeSave = get(appState);
+		if (beforeSave.isSavingCapture) return null;
 
-		appState.update((next) => ({
-			...next,
-			reports: [newReport, ...next.reports].slice(0, 6),
-			reportDetailsById: {
-				...next.reportDetailsById,
-				[newReport.id]: [`Source: local`, `Note: ${summary}`]
-			},
-			reportTableById: {
-				...next.reportTableById,
-				[newReport.id]: [
-					{ key: 'source', value: 'local' },
-					{ key: 'note', value: summary }
-				]
-			},
-			selectedReportId: newReport.id,
-			generatedReport: '',
-			reportError: ''
-		}));
-		void persistCurrentStoreSnapshot();
+		appState.update((next) => ({ ...next, isSavingCapture: true }));
+
+		try {
+			await cancelCaptureMedia();
+			const state = get(appState);
+			const noteText = state.transcriptionText.trim();
+			if (!noteText) {
+				showToast('Enter a visit note before saving.');
+				return null;
+			}
+
+			let embedding: number[] = [];
+			try {
+				await preloadMiniLmModel();
+				embedding = await embedTextForRag(noteText, { allowFallback: true });
+			} catch {
+				embedding = [];
+			}
+
+			const nowIso = new Date().toISOString();
+			const nowLabel = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+			const summary = createCaptureSummary(state);
+
+			if (state.inputMode === 'voice') {
+				const voiceDecision = await classifyVoiceNoteWithGemma(noteText, state.patientProfile);
+				const matchedReportId = resolveMatchedVoiceReportId(state, voiceDecision);
+				if (!matchedReportId) {
+					showToast('No report section is available to append this note.');
+					return null;
+				}
+
+				const voiceCategoryMeta = VOICE_REPORT_CATEGORY_META[voiceDecision.category];
+
+				appState.update((next) => {
+					const existingReport = next.reports.find((report) => report.id === matchedReportId);
+					const reportForList: ReportItem =
+						existingReport ??
+						({
+							id: matchedReportId,
+							title: voiceCategoryMeta.title,
+							subtitle: '',
+							timeLabel: nowLabel,
+							icon: voiceCategoryMeta.icon,
+							tone: voiceCategoryMeta.tone
+						} as ReportItem);
+
+					const updatedReport: ReportItem = {
+						...reportForList,
+						subtitle: voiceDecision.summary,
+						timeLabel: nowLabel
+					};
+
+					const sourceTable = voiceCategoryMeta.source;
+					const existingCsvTable = next.csvTablesBySource[sourceTable];
+					const sourceColumns =
+						existingCsvTable?.columns.length ? existingCsvTable.columns : VOICE_CATEGORY_COLUMNS[voiceDecision.category];
+					const appendedRow = buildCsvRowFromVoiceDecision({
+						decision: voiceDecision,
+						noteText,
+						timestampIso: nowIso,
+						patientId: next.patientProfile.id,
+						columns: sourceColumns
+					});
+					const updatedCsvTable = {
+						columns: sourceColumns,
+						rows: [...(existingCsvTable?.rows ?? []), appendedRow]
+					};
+
+					const existingEntries = next.voiceEntriesByReportId[matchedReportId] ?? [];
+					const updatedEntries = [
+						...existingEntries,
+						{
+							at: nowIso,
+							category: voiceDecision.category,
+							confidence: voiceDecision.confidence,
+							note: noteText
+						}
+					];
+
+					return {
+						...next,
+						reports: upsertReportAsMostRecent(next.reports, updatedReport),
+						reportEmbeddingsById: embedding.length
+							? {
+									...next.reportEmbeddingsById,
+									[matchedReportId]: embedding
+							  }
+							: next.reportEmbeddingsById,
+						voiceEntriesByReportId: {
+							...next.voiceEntriesByReportId,
+							[matchedReportId]: updatedEntries
+						},
+						reportDetailsById: {
+							...next.reportDetailsById,
+							[matchedReportId]: [
+								`Source: ${sourceTable}`,
+								`Latest note: ${voiceDecision.summary}`,
+								`Category: ${voiceDecision.category}`,
+								`Category confidence: ${voiceDecision.confidence.toFixed(2)}`,
+								`Category reason: ${voiceDecision.reason}`,
+								...(embedding.length
+									? [
+											`Embedding model: MiniLM-L6-v2`,
+											`Embedding dimensions: ${embedding.length}`
+									  ]
+									: [`Embedding: unavailable`])
+							]
+						},
+						reportTableById: {
+							...next.reportTableById,
+							[matchedReportId]: [
+								{ key: 'source', value: sourceTable },
+								{ key: 'last_voice_category', value: voiceDecision.category },
+								{ key: 'last_voice_summary', value: voiceDecision.summary },
+								{ key: 'last_voice_confidence', value: voiceDecision.confidence.toFixed(2) },
+								{ key: 'last_voice_saved_at', value: nowIso }
+							]
+						},
+						csvTablesBySource: {
+							...next.csvTablesBySource,
+							[sourceTable]: updatedCsvTable
+						},
+						selectedReportId: matchedReportId,
+						generatedReport: '',
+						reportError: ''
+					};
+				});
+
+				await persistCurrentStoreSnapshot();
+				showToast('Saved and appended to matching report section.');
+				return matchedReportId;
+			}
+
+			const reportId = `local-${Date.now()}`;
+			const newReport: ReportItem = {
+				id: reportId,
+				title: state.capturedPhotoUrl ? 'Camera symptom capture' : 'Photo symptom note',
+				subtitle: summary,
+				timeLabel: nowLabel,
+				icon: 'photo_camera',
+				tone: 'secondary'
+			};
+
+			appState.update((next) => ({
+				...next,
+				reports: [newReport, ...next.reports].slice(0, 6),
+				reportEmbeddingsById: embedding.length
+					? {
+							...next.reportEmbeddingsById,
+							[newReport.id]: embedding
+					  }
+					: next.reportEmbeddingsById,
+				reportDetailsById: {
+					...next.reportDetailsById,
+					[newReport.id]: [
+						`Source: local`,
+						`Note: ${summary}`,
+						...(embedding.length
+							? [
+									`Embedding model: MiniLM-L6-v2`,
+									`Embedding dimensions: ${embedding.length}`
+							  ]
+							: [`Embedding: unavailable`])
+					]
+				},
+				reportTableById: {
+					...next.reportTableById,
+					[newReport.id]: [
+						{ key: 'source', value: 'local' },
+						{ key: 'note', value: summary },
+						{ key: 'saved_at', value: nowIso }
+					]
+				},
+				selectedReportId: newReport.id,
+				generatedReport: '',
+				reportError: ''
+			}));
+			await persistCurrentStoreSnapshot();
+			showToast('Saved to local DB.');
+			return reportId;
+		} catch (error) {
+			showToast(error instanceof Error ? error.message : 'Failed to save to local DB.');
+			return null;
+		} finally {
+			appState.update((next) => ({ ...next, isSavingCapture: false }));
+		}
 	},
 	async addUpdateAndGenerateReport() {
-		const state = get(appState);
-		const summary = createCaptureSummary(state);
-		const newReport: ReportItem = {
-			id: `local-${Date.now()}`,
-			title:
-				state.inputMode === 'voice'
-					? state.recordedAudioUrl
-						? 'Recorded voice symptom capture'
-						: 'Voice symptom note'
-					: state.capturedPhotoUrl
-						? 'Camera symptom capture'
-						: 'Photo symptom note',
-			subtitle: summary,
-			timeLabel: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-			icon: state.inputMode === 'voice' ? 'mic' : 'photo_camera',
-			tone: state.inputMode === 'voice' ? 'primary' : 'secondary'
-		};
-
-		appState.update((next) => ({
-			...next,
-			reports: [newReport, ...next.reports].slice(0, 6),
-			reportDetailsById: {
-				...next.reportDetailsById,
-				[newReport.id]: [`Source: local`, `Note: ${summary}`]
-			},
-			reportTableById: {
-				...next.reportTableById,
-				[newReport.id]: [
-					{ key: 'source', value: 'local' },
-					{ key: 'note', value: summary }
-				]
-			},
-			selectedReportId: newReport.id,
-			generatedReport: '',
-			reportError: ''
-		}));
-		await persistCurrentStoreSnapshot();
-
+		const savedReportId = await appActions.saveCapture();
+		if (!savedReportId) return;
 		await appActions.generateReport();
 	},
 	async uploadExternalReport(input: HTMLInputElement | null) {
@@ -1038,6 +1777,76 @@ export const appActions = {
 	openReport(reportId: string) {
 		appState.update((state) => ({ ...state, selectedReportId: reportId }));
 		void persistCurrentStoreSnapshot();
+	},
+	async searchReportRowsWithMiniLm(queryText: string, maxResults = 6): Promise<ReportRowSearchMatch[]> {
+		const trimmedQuery = queryText.trim();
+		if (!trimmedQuery) return [];
+
+		await preloadMiniLmModel();
+		const queryEmbedding = await embedTextWithMiniLm(trimmedQuery);
+		if (!queryEmbedding.length) {
+			throw new Error('MiniLM could not generate a query embedding.');
+		}
+
+		const state = get(appState);
+		const searchableRows = buildSearchableReportRows(state);
+		if (!searchableRows.length) return [];
+
+		const scored: ReportRowSearchMatch[] = [];
+		for (const row of searchableRows) {
+			const cacheKey = `${row.id}|${row.text}`;
+			let rowEmbedding = reportRowEmbeddingCache.get(cacheKey);
+			if (!rowEmbedding) {
+				rowEmbedding = await embedTextWithMiniLm(row.text);
+				if (rowEmbedding.length) {
+					reportRowEmbeddingCache.set(cacheKey, rowEmbedding);
+				}
+			}
+			if (!rowEmbedding?.length) continue;
+
+			const similarity = cosineSimilarity(queryEmbedding, rowEmbedding);
+			if (!Number.isFinite(similarity) || similarity <= 0) continue;
+
+			scored.push({
+				id: row.id,
+				reportId: row.reportId,
+				reportTitle: row.reportTitle,
+				source: row.source,
+				rowIndex: row.rowIndex,
+				similarity,
+				row: row.row,
+				preview: row.text
+			});
+		}
+
+		return scored.sort((left, right) => right.similarity - left.similarity).slice(0, maxResults);
+	},
+	async answerReportQueryWithLocalAi(
+		queryText: string,
+		matches: ReportRowSearchMatch[]
+	): Promise<string> {
+		const trimmedQuery = queryText.trim();
+		if (!trimmedQuery) return '';
+		if (!matches.length) return '';
+
+		const fallbackReply = buildReportSearchReplyFallback(trimmedQuery, matches);
+		if (!get(edgeAiState).status?.modelLoaded) {
+			return fallbackReply;
+		}
+
+		try {
+			const response = await generateEdgeAiReport({
+				inputText: buildReportSearchReplyPrompt(trimmedQuery, matches),
+				patientContext: 'Use only retrieved report rows.'
+			});
+			const cleanedReply = cleanModelReplyText(response.report || '');
+			if (!response.ok || !cleanedReply) {
+				return fallbackReply;
+			}
+			return cleanedReply;
+		} catch {
+			return fallbackReply;
+		}
 	}
 };
 

@@ -4,7 +4,7 @@
 	const navItems = [
 		{ href: '/home', icon: 'home', label: 'Home' },
 		{ href: '/reports', icon: 'analytics', label: 'Reports' },
-		{ href: '/record', icon: 'mic', label: 'Record' },
+		{ href: '/records', icon: 'mic', label: 'Record' },
 		{ href: '/profile', icon: 'person', label: 'Profile' }
 	] as const;
 
@@ -36,19 +36,17 @@
 <style>
 	.screen-shell {
 		min-height: 100vh;
-		padding: 0 1rem 0;
+		padding: 0;
 		display: flex;
 		justify-content: center;
 	}
 
 	.app-frame {
-		width: min(100%, 34rem);
+		width: 100%;
 		min-height: 100vh;
-		border-radius: 2rem 2rem 0 0;
 		background: rgba(248, 250, 251, 0.72);
 		backdrop-filter: blur(18px);
 		box-shadow: 0 24px 60px rgba(22, 107, 93, 0.08);
-		border: 1px solid rgba(255, 255, 255, 0.8);
 		overflow-x: auto;
 		overflow-y: hidden;
 		display: flex;
@@ -64,9 +62,8 @@
 	.bottom-nav {
 		position: fixed;
 		bottom: 0;
-		left: 50%;
-		transform: translateX(-50%);
-		width: min(100%, 34rem);
+		left: 0;
+		width: 100%;
 		z-index: 9999;
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);

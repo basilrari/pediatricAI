@@ -1,4 +1,5 @@
 import { Camera, CameraResultType, CameraSource } from '@capacitor/camera';
+import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 import { Directory } from '@capacitor/filesystem';
 import { VoiceRecorder } from 'capacitor-voice-recorder';
@@ -36,6 +37,76 @@ function base64ToBlob(base64: string, mimeType: string) {
 	return new Blob([bytes], { type: mimeType });
 }
 
+function parseBase64Payload(raw: string, fallbackMimeType: string) {
+	const dataUrlMatch = raw.match(/^data:([^;]+);base64,(.+)$/);
+	if (dataUrlMatch) {
+		return {
+			mimeType: dataUrlMatch[1] || fallbackMimeType,
+			base64: dataUrlMatch[2] || ''
+		};
+	}
+
+	return {
+		mimeType: fallbackMimeType,
+		base64: raw
+	};
+}
+
+function inferMimeTypeFromPath(path: string, fallbackMimeType: string) {
+	const extension = path.split('.').pop()?.toLowerCase() ?? '';
+	const extensionToMime: Record<string, string> = {
+		m4a: 'audio/mp4',
+		aac: 'audio/aac',
+		mp3: 'audio/mpeg',
+		wav: 'audio/wav',
+		ogg: 'audio/ogg',
+		opus: 'audio/ogg',
+		webm: 'audio/webm',
+		amr: 'audio/amr',
+		'3gp': 'audio/3gpp'
+	};
+	return extensionToMime[extension] ?? fallbackMimeType;
+}
+
+async function readDurationFromAudioUrl(audioUrl: string) {
+	if (typeof document === 'undefined') return 0;
+
+	const audio = document.createElement('audio');
+	audio.preload = 'metadata';
+	audio.src = audioUrl;
+
+	return await new Promise<number>((resolve) => {
+		let done = false;
+		const finish = (value: number) => {
+			if (done) return;
+			done = true;
+			audio.removeAttribute('src');
+			audio.load();
+			resolve(value);
+		};
+
+		audio.onloadedmetadata = () => {
+			const seconds = Number(audio.duration);
+			finish(Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0);
+		};
+		audio.onerror = () => finish(0);
+		setTimeout(() => finish(0), 2000);
+	});
+}
+
+async function resolveDurationMs(pluginDurationValue: number | string | undefined, audioUrl: string) {
+	const pluginDuration = Number(pluginDurationValue);
+	const metadataDuration = await readDurationFromAudioUrl(audioUrl);
+
+	if (Number.isFinite(pluginDuration) && pluginDuration > 0) {
+		// Some runtimes report tiny non-ms values; prefer metadata when it looks more credible.
+		if (pluginDuration < 1000 && metadataDuration > 1000) return metadataDuration;
+		return Math.round(pluginDuration);
+	}
+
+	return metadataDuration;
+}
+
 export async function ensureMicrophoneReady() {
 	const availability = await VoiceRecorder.canDeviceVoiceRecord();
 
@@ -61,23 +132,30 @@ export async function startVoiceCapture() {
 export async function stopVoiceCapture(): Promise<VoiceCaptureResult> {
 	const recording = await VoiceRecorder.stopRecording();
 	const { mimeType, msDuration, recordDataBase64, path } = recording.value;
+	const fallbackMimeType = mimeType || 'audio/aac';
 
 	if (recordDataBase64) {
-		const blob = base64ToBlob(recordDataBase64, mimeType);
+		const payload = parseBase64Payload(recordDataBase64, fallbackMimeType);
+		const blob = base64ToBlob(payload.base64, payload.mimeType);
+		const audioUrl = URL.createObjectURL(blob);
+		const durationMs = await resolveDurationMs(msDuration, audioUrl);
 
 		return {
-			audioUrl: URL.createObjectURL(blob),
-			mimeType,
-			durationMs: msDuration,
+			audioUrl,
+			mimeType: payload.mimeType,
+			durationMs,
 			path
 		};
 	}
 
 	if (path) {
+		const playbackUrl = Capacitor.isNativePlatform() ? Capacitor.convertFileSrc(path) : path;
+		const resolvedMimeType = inferMimeTypeFromPath(path, fallbackMimeType);
+		const durationMs = await resolveDurationMs(msDuration, playbackUrl);
 		return {
-			audioUrl: path,
-			mimeType,
-			durationMs: msDuration,
+			audioUrl: playbackUrl,
+			mimeType: resolvedMimeType,
+			durationMs,
 			path
 		};
 	}
